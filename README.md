@@ -31,16 +31,6 @@ Watchdog VPN-подписки с фиксированным HWID. Стоит н�
   следующем цикле.
 - При ротации нод пишет в лог и `state.json`, увеличивает счётчик ротаций.
 
-## Настройка GitHub (один раз)
-
-1. Создай **приватную** репку на github.com (например `sub`), ветка `main`.
-2. Создай fine-grained токен: github.com → Settings → Developer settings →
-   Personal access tokens → Fine-grained tokens → Generate.
-   - Repository access: **Only select repositories** → твоя репка
-   - Permissions → Repository → Contents: **Read and write**
-   - Срок: поставь подольше или No expiration (токен можно отозвать в любой момент).
-3. Впиши в `config.json` секцию `github`: `owner`, `repo`, `token`.
-
 ## Запуск
 
 ```
