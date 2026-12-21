@@ -15,7 +15,9 @@ vphub-watchdog: локальный "клон" подписки с фиксиро
         xray.json   - оригинальный Xray-JSON (с правилами роутинга)
   5. Если панель внезапно отдала заглушку/ошибку - НЕ публикует ничего,
      в репке остаётся последний рабочий список (клиенты не ломаются).
-  6. Коммит делается только если содержимое файла реально изменилось.
+  6. Публикация в репку происходит ТОЛЬКО при ротации нод (или первом
+     запуске), а не каждый цикл. Если публикация не удалась - повтор
+     на следующем цикле.
 
 Ссылки для клиентов (видны в логе при старте):
   https://<token>@raw.githubusercontent.com/<owner>/<repo>/<branch>/nodes.txt
@@ -288,12 +290,13 @@ class Watchdog:
         raise RuntimeError("; ".join(errs))
 
     # ---- публикация ----
-    def publish(self, uris, raw_items, now: str):
+    def publish(self, uris, raw_items, now: str) -> bool:
+        """Публикует файлы. True - хотя бы один таргет успешно обработан."""
         if not self.pubs:
-            return
+            return True
         if not all(p.configured() for p in self.pubs):
             self.state["last_publish_error"] = "publish: не заполнены owner/repo/token у одного из таргетов"
-            return
+            return False
         txt = "\n".join(u for _, u in uris) + "\n"
         b64 = base64.b64encode(txt.encode()).decode()
         xray = json.dumps(raw_items, ensure_ascii=False)
@@ -332,6 +335,7 @@ class Watchdog:
             with self.lock:
                 STATE_PATH.write_text(json.dumps(self.state, ensure_ascii=False, indent=2),
                                       encoding="utf-8")
+        return any_ok
 
     # ---- цикл ----
     def refresh_once(self):
@@ -351,6 +355,10 @@ class Watchdog:
         h = hashlib.sha256(
             "\n".join(u for _, u in sorted(uris)).encode()
         ).hexdigest() if uris else ""
+
+        changed = False
+        prev_hash = self.state["hash"]
+        prev_uris = list(self.state["uris"])
 
         with self.lock:
             self.state["last_attempt"] = now
@@ -381,6 +389,7 @@ class Watchdog:
                 self.state["last_good_fetch"] = now
                 (ROOT / "nodes.txt").write_text(
                     "\n".join(u for _, u in uris) + "\n", encoding="utf-8")
+                changed = True
             else:
                 self.state["last_good_fetch"] = now
                 log.info("ОК: %d нод, без изменений", len(uris))
@@ -388,9 +397,19 @@ class Watchdog:
             STATE_PATH.write_text(json.dumps(self.state, ensure_ascii=False, indent=2),
                                   encoding="utf-8")
 
-        # публикуем вне локов (сетевые запросы); publisher сам решит,
-        # изменилось ли содержимое и нужен ли коммит
-        self.publish(uris, items, now)
+        if not changed:
+            return  # ноды не менялись - в репку не пишем
+
+        # публикуем вне локов (сетевые запросы)
+        if not self.publish(uris, items, now):
+            # публикация не удалась - вернём прежний hash/uris, чтобы
+            # повторить попытку на следующем цикле
+            with self.lock:
+                self.state["hash"] = prev_hash
+                self.state["uris"] = prev_uris
+                STATE_PATH.write_text(json.dumps(self.state, ensure_ascii=False, indent=2),
+                                      encoding="utf-8")
+            log.warning("Публикация не удалась, повтор на следующем цикле")
 
     def refresh_loop(self):
         while True:
