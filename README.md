@@ -1,8 +1,8 @@
-# KVN-watchdog
+# vphub-watchdog
 
 Watchdog VPN-подписки с фиксированным HWID. Стоит на Windows,
 сам проверяет ротацию серверов и публикует актуальный список нод в
-**GitHub-репку**. Для панели это **одно устройство** — независимо
+**приватную GitHub-репку**. Для панели это **одно устройство** — независимо
 от того, сколько клиентов потребляют результат. Работает с любой подпиской,
 отдающей список нод по URL.
 
@@ -13,9 +13,9 @@ Watchdog VPN-подписки с фиксированным HWID. Стоит н�
                                               │
                                               │ GitHub Contents API
                                               ▼
-                              оч приватный репо (nodes.txt / nodes.b64 / xray.json)
+                                   приватный репо (nodes.txt / nodes.b64 / xray.json)
                                               │
-                                  raw.githubusercontent.com/...
+                        https://<TOKEN>@raw.githubusercontent.com/...
                                               ▼
                               v2rayN (Windows), Happ (Android), что угодно
 ```
@@ -30,6 +30,16 @@ Watchdog VPN-подписки с фиксированным HWID. Стоит н�
   запуске), а не каждый цикл. Если публикация не удалась — повтор на
   следующем цикле.
 - При ротации нод пишет в лог и `state.json`, увеличивает счётчик ротаций.
+
+## Настройка GitHub (один раз)
+
+1. Создай **приватную** репку на github.com (например `sub`), ветка `main`.
+2. Создай fine-grained токен: github.com → Settings → Developer settings →
+   Personal access tokens → Fine-grained tokens → Generate.
+   - Repository access: **Only select repositories** → твоя репка
+   - Permissions → Repository → Contents: **Read and write**
+   - Срок: поставь подольше или No expiration (токен можно отозвать в любой момент).
+3. Впиши в `config.json` секцию `github`: `owner`, `repo`, `token`.
 
 ## Запуск
 
@@ -64,8 +74,10 @@ https://<TOKEN>@raw.githubusercontent.com/<owner>/<repo>/main/nodes.txt
 | `nodes.b64` | то же в base64 | клиенты, ждущие base64-сабку |
 | `xray.json` | полный Xray-JSON с правилами роутинга провайдера | клиенты, импортирующие конфиг целиком |
 
-⚠️ GitHub кэширует raw-ссылки до ~5 минут — это нормально, клиенты обновляются
-по своему интервалу.
+⚠️ Кэширование raw-ссылок:
+- **GitHub** — до ~5 минут (max-age=300), клиенты обновляются быстро.
+- **GitVerse** — до **6 часов** (max-age=21600, CDN QRATOR). Для быстрой
+  ротации нод подключай клиентов к GitHub-ссылке, GitVerse — как запасной.
 
 ## Файлы
 
