@@ -258,24 +258,41 @@ def record_event(kind: str, **kw) -> dict:
     return ev
 
 
+_last_dash_ts = 0.0
+
+
+def write_dashboard(state: dict):
+    payload = json.dumps({
+        "state": {**{k: state.get(k) for k in (
+            "hash", "last_good_fetch", "last_attempt", "last_error",
+            "last_source", "stub_mode", "changes", "last_change",
+            "fetches_ok", "fetches_fail", "publishes_ok", "publishes_fail",
+            "last_publish", "last_publish_error")},
+            "uris_count": len(state.get("uris") or [])},
+        "history": load_history()[-80:],
+        "generated": time.strftime("%Y-%m-%d %H:%M:%S"),
+    }, ensure_ascii=False).replace("</", "<\\/")
+    DASHBOARD_PATH.write_text(
+        DASHBOARD_TMPL.replace("__DATA__", payload), encoding="utf-8")
+
+
 def save_state(state: dict):
-    """Пишет state.json и перегенерирует dashboard.html."""
+    """Пишет state.json. Дашборд перегенерируется только при новом событии
+    или раз в 15 минут (чтобы не гонять ~10КБ записи на диск каждую минуту)."""
+    global _last_dash_ts
     STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2),
                           encoding="utf-8")
+    now = time.time()
     try:
-        payload = json.dumps({
-            "state": {k: state.get(k) for k in (
-                "uris", "hash", "last_good_fetch", "last_attempt", "last_error",
-                "last_source", "stub_mode", "changes", "last_change",
-                "fetches_ok", "fetches_fail", "publishes_ok", "publishes_fail",
-                "last_publish", "last_publish_error")},
-            "history": load_history()[-80:],
-            "generated": time.strftime("%Y-%m-%d %H:%M:%S"),
-        }, ensure_ascii=False).replace("</", "<\\/")
-        DASHBOARD_PATH.write_text(
-            DASHBOARD_TMPL.replace("__DATA__", payload), encoding="utf-8")
-    except Exception:
-        log.exception("Не удалось записать %s", DASHBOARD_PATH)
+        hist_mtime = HISTORY_PATH.stat().st_mtime if HISTORY_PATH.exists() else 0
+    except OSError:
+        hist_mtime = 0
+    if hist_mtime > _last_dash_ts or now - _last_dash_ts > 900:
+        try:
+            write_dashboard(state)
+            _last_dash_ts = now
+        except Exception:
+            log.exception("Не удалось записать %s", DASHBOARD_PATH)
 
 
 DASHBOARD_TMPL = """<!DOCTYPE html>
@@ -301,7 +318,7 @@ h1{font-size:20px;margin:0 0 4px}.sub{color:var(--mut);font-size:12px;margin-bot
 h2{font-size:15px;margin:0 0 10px}
 </style></head><body>
 <h1>Watchdog подписки <span id="badge"></span></h1>
-<div class="sub">обновлено: <span id="gen"></span> · страница автообновляется раз в 30с · источник: <span id="src"></span></div>
+<div class="sub">обновлено: <span id="gen"></span> · страница перезагружается раз в 30с, данные пишутся при событиях (и раз в 15 мин) · источник: <span id="src"></span></div>
 <div class="cards" id="cards"></div>
 <h2>События</h2>
 <div class="timeline" id="tl"></div>
@@ -315,7 +332,7 @@ badge.textContent = ok ? 'работает' : (s.stub_mode ? 'заглушка �
 document.getElementById('gen').textContent = D.generated || '';
 document.getElementById('src').textContent = s.last_source || '';
 const cards = [
-  ['Нод', (s.uris || []).length],
+  ['Нод', s.uris_count || 0],
   ['Ротаций всего', s.changes || 0],
   ['Последняя ротация', s.last_change || '—'],
   ['Фетчи ок / ошибки', (s.fetches_ok || 0) + ' / ' + (s.fetches_fail || 0)],
