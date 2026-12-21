@@ -1,0 +1,14 @@
+# Креды
+config.json
+PAT.txt
+GITVERSE.txt
+
+# Локальное состояние и логи
+state.json
+watchdog.log
+__pycache__/
+*.pyc
+
+# Публикуемые артефакты (watchdog заливает их в репо через API)
+nodes.b64
+xray.json
