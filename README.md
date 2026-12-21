@@ -13,7 +13,7 @@ Watchdog VPN-подписки с фиксированным HWID. Стоит н�
                                               │
                                               │ GitHub Contents API
                                               ▼
-                                   приватный репо (nodes.txt / nodes.b64 / xray.json)
+                              оч приватный репо (nodes.txt / nodes.b64 / xray.json)
                                               │
                         https://<TOKEN>@raw.githubusercontent.com/...
                                               ▼
