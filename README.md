@@ -15,7 +15,7 @@ Watchdog VPN-подписки с фиксированным HWID. Стоит н�
                                               ▼
                               оч приватный репо (nodes.txt / nodes.b64 / xray.json)
                                               │
-                        https://<TOKEN>@raw.githubusercontent.com/...
+                                  raw.githubusercontent.com/...
                                               ▼
                               v2rayN (Windows), Happ (Android), что угодно
 ```
