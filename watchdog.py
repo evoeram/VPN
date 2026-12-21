@@ -168,8 +168,7 @@ PROVIDERS = {
     "gitverse": {
         "api": "https://api.gitverse.ru/repos",
         "accept": "application/vnd.gitverse.object+json;version=1",
-        # ВАЖНО: кэшируется CDN QRATOR на 6 часов (max-age=21600)
-        "raw": "https://gitverse.ru/api/repos/{owner}/{repo}/raw/branch/{branch}/{path}",
+        "raw": "https://{token}@gitverse.ru/{owner}/{repo}/raw/{branch}/{path}",
     },
 }
 
