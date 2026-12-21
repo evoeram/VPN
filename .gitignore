@@ -12,3 +12,8 @@ __pycache__/
 # Публикуемые артефакты (watchdog заливает их в репо через API)
 nodes.b64
 xray.json
+
+# Журнал событий и дашборд
+history.json
+dashboard.html
+last_raw.json

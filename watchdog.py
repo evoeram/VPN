@@ -44,6 +44,9 @@ CONFIG_PATH = ROOT / "config.json"
 STATE_PATH = ROOT / "state.json"
 RAW_PATH = ROOT / "last_raw.json"
 LOG_PATH = ROOT / "watchdog.log"
+HISTORY_PATH = ROOT / "history.json"
+DASHBOARD_PATH = ROOT / "dashboard.html"
+MAX_HISTORY = 300
 
 DEFAULT_CONFIG = {
     # Основной и запасной адрес сабки (fallback подставляется автоматически,
@@ -232,6 +235,114 @@ class RepoPublisher:
 
 
 # ----------------------------------------------------------------------------
+# Журнал событий и визуальный дашборд
+# ----------------------------------------------------------------------------
+def load_history() -> list:
+    try:
+        data = json.loads(HISTORY_PATH.read_text(encoding="utf-8"))
+        return data if isinstance(data, list) else []
+    except Exception:
+        return []
+
+
+def record_event(kind: str, **kw) -> dict:
+    """Добавляет событие в history.json (последние MAX_HISTORY штук)."""
+    hist = load_history()
+    ev = {"ts": time.strftime("%Y-%m-%d %H:%M:%S"), "kind": kind, **kw}
+    hist.append(ev)
+    try:
+        HISTORY_PATH.write_text(json.dumps(hist[-MAX_HISTORY:], ensure_ascii=False, indent=1),
+                                encoding="utf-8")
+    except Exception:
+        log.exception("Не удалось записать %s", HISTORY_PATH)
+    return ev
+
+
+def save_state(state: dict):
+    """Пишет state.json и перегенерирует dashboard.html."""
+    STATE_PATH.write_text(json.dumps(state, ensure_ascii=False, indent=2),
+                          encoding="utf-8")
+    try:
+        payload = json.dumps({
+            "state": {k: state.get(k) for k in (
+                "uris", "hash", "last_good_fetch", "last_attempt", "last_error",
+                "last_source", "stub_mode", "changes", "last_change",
+                "fetches_ok", "fetches_fail", "publishes_ok", "publishes_fail",
+                "last_publish", "last_publish_error")},
+            "history": load_history()[-80:],
+            "generated": time.strftime("%Y-%m-%d %H:%M:%S"),
+        }, ensure_ascii=False).replace("</", "<\\/")
+        DASHBOARD_PATH.write_text(
+            DASHBOARD_TMPL.replace("__DATA__", payload), encoding="utf-8")
+    except Exception:
+        log.exception("Не удалось записать %s", DASHBOARD_PATH)
+
+
+DASHBOARD_TMPL = """<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta http-equiv="refresh" content="30">
+<title>watchdog — статус</title>
+<style>
+:root{--bg:#0f1420;--card:#1a2233;--fg:#e6ecf5;--mut:#8b98ad;--ok:#4ade80;--err:#f87171;--warn:#fbbf24}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.5 "Segoe UI",system-ui,sans-serif;padding:24px;max-width:900px}
+h1{font-size:20px;margin:0 0 4px}.sub{color:var(--mut);font-size:12px;margin-bottom:20px;word-break:break-all}
+.badge{display:inline-block;padding:2px 10px;border-radius:99px;font-size:12px;font-weight:600;vertical-align:middle}
+.b-ok{background:#143624;color:var(--ok)}.b-err{background:#3b1a1a;color:var(--err)}.b-warn{background:#3a2f10;color:var(--warn)}
+.cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:12px;margin-bottom:24px}
+.card{background:var(--card);border-radius:10px;padding:12px 14px}
+.card .v{font-size:20px;font-weight:700}.card .l{color:var(--mut);font-size:11px;text-transform:uppercase;letter-spacing:.5px}
+.timeline{background:var(--card);border-radius:10px;padding:8px 0;margin-bottom:24px}
+.ev{display:flex;gap:12px;padding:8px 16px;border-bottom:1px solid #232c40;align-items:baseline}.ev:last-child{border:0}
+.t{color:var(--mut);white-space:nowrap;font-variant-numeric:tabular-nums;min-width:140px}
+.i{width:20px;text-align:center}
+.d{flex:1;word-break:break-word}.d small{color:var(--mut)}
+.k-rotation{color:var(--warn)}.k-error,.k-publish_fail{color:var(--err)}.k-init,.k-publish{color:var(--ok)}
+.empty{color:var(--mut);padding:16px;text-align:center}
+h2{font-size:15px;margin:0 0 10px}
+</style></head><body>
+<h1>Watchdog подписки <span id="badge"></span></h1>
+<div class="sub">обновлено: <span id="gen"></span> · страница автообновляется раз в 30с · источник: <span id="src"></span></div>
+<div class="cards" id="cards"></div>
+<h2>События</h2>
+<div class="timeline" id="tl"></div>
+<script>
+const D = __DATA__;
+const s = D.state || {};
+const ok = !s.last_error && !s.stub_mode;
+const badge = document.getElementById('badge');
+badge.className = 'badge ' + (ok ? 'b-ok' : (s.stub_mode ? 'b-warn' : 'b-err'));
+badge.textContent = ok ? 'работает' : (s.stub_mode ? 'заглушка от панели' : 'ошибка');
+document.getElementById('gen').textContent = D.generated || '';
+document.getElementById('src').textContent = s.last_source || '';
+const cards = [
+  ['Нод', (s.uris || []).length],
+  ['Ротаций всего', s.changes || 0],
+  ['Последняя ротация', s.last_change || '—'],
+  ['Фетчи ок / ошибки', (s.fetches_ok || 0) + ' / ' + (s.fetches_fail || 0)],
+  ['Публикации ок / ошибки', (s.publishes_ok || 0) + ' / ' + (s.publishes_fail || 0)],
+  ['Последняя публикация', s.last_publish || '—'],
+];
+document.getElementById('cards').innerHTML = cards.map(c =>
+  `<div class="card"><div class="v">${c[1]}</div><div class="l">${c[0]}</div></div>`).join('');
+const ICO = {start:'🚀', init:'✅', rotation:'🔄', publish:'⬆️', publish_fail:'⚠️', error:'❌', stub:'🚧'};
+const NAME = {start:'запуск watchdog', init:'первый успешный фетч', rotation:'ротация нод',
+              publish:'публикация в репку', publish_fail:'ошибка публикации',
+              error:'ошибка фетча', stub:'панель вернула заглушку'};
+const evs = (D.history || []).slice().reverse();
+document.getElementById('tl').innerHTML = evs.length ? evs.map(e => {
+  let d = NAME[e.kind] || e.kind;
+  if (e.kind === 'rotation') d += `: ${e.old} → ${e.new} нод`;
+  if (e.kind === 'init') d += `: ${e.count} нод`;
+  if (e.provider) d += ` [${e.provider}]`;
+  if (e.files != null) d += `: файлов ${e.files}`;
+  if (e.message) d += ` — ${e.message}`;
+  if (e.error) d += ` — ${e.error}`;
+  return `<div class="ev"><span class="t">${e.ts}</span><span class="i">${ICO[e.kind] || '•'}</span><span class="d k-${e.kind}">${d}</span></div>`;
+}).join('') : '<div class="empty">пока событий нет</div>';
+</script></body></html>"""
+
+
+# ----------------------------------------------------------------------------
 # Watchdog
 # ----------------------------------------------------------------------------
 class Watchdog:
@@ -317,11 +428,15 @@ class Watchdog:
                             log.info("[%s] Опубликован %s (коммит)",
                                      pub.cfg["provider"], path)
                     any_ok = True
-                    if committed == 0:
+                    if committed:
+                        record_event("publish", provider=pub.cfg["provider"], files=committed)
+                    else:
                         log.info("[%s] без изменений, коммитов нет", pub.cfg["provider"])
                 except Exception as e:
                     errors.append(f"{pub.cfg['provider']}: {e}")
                     log.error("[%s] Публикация не удалась: %s", pub.cfg["provider"], e)
+                    record_event("publish_fail", provider=pub.cfg["provider"],
+                                 error=str(e)[:200])
 
             with self.lock:
                 if any_ok:
@@ -333,8 +448,7 @@ class Watchdog:
                     self.state["last_publish_error"] = "; ".join(errors)
         finally:
             with self.lock:
-                STATE_PATH.write_text(json.dumps(self.state, ensure_ascii=False, indent=2),
-                                      encoding="utf-8")
+                save_state(self.state)
         return any_ok
 
     # ---- цикл ----
@@ -348,6 +462,8 @@ class Watchdog:
                 self.state["last_error"] = str(e)
                 self.state["fetches_fail"] += 1
             log.warning("Фетч не удался: %s", e)
+            record_event("error", message=str(e)[:200])
+            save_state(self.state)
             return
 
         uris = extract_vless_uris(items)
@@ -371,6 +487,8 @@ class Watchdog:
                 self.state["last_error"] = "панель вернула заглушку (0 реальных нод)"
                 log.warning("Заглушка от панели (лимит устройств?), в репке остаётся "
                             "прошлый список (%d нод)", len(self.state["uris"]))
+                record_event("stub")
+                save_state(self.state)
                 return
 
             self.state["last_error"] = None
@@ -390,12 +508,15 @@ class Watchdog:
                 (ROOT / "nodes.txt").write_text(
                     "\n".join(u for _, u in uris) + "\n", encoding="utf-8")
                 changed = True
+                if prev_hash:
+                    record_event("rotation", old=len(prev_uris), new=len(uris))
+                else:
+                    record_event("init", count=len(uris))
             else:
                 self.state["last_good_fetch"] = now
                 log.info("ОК: %d нод, без изменений", len(uris))
 
-            STATE_PATH.write_text(json.dumps(self.state, ensure_ascii=False, indent=2),
-                                  encoding="utf-8")
+            save_state(self.state)
 
         if not changed:
             return  # ноды не менялись - в репку не пишем
@@ -407,8 +528,7 @@ class Watchdog:
             with self.lock:
                 self.state["hash"] = prev_hash
                 self.state["uris"] = prev_uris
-                STATE_PATH.write_text(json.dumps(self.state, ensure_ascii=False, indent=2),
-                                      encoding="utf-8")
+                save_state(self.state)
             log.warning("Публикация не удалась, повтор на следующем цикле")
 
     def refresh_loop(self):
@@ -435,6 +555,7 @@ def main():
 
     cfg = load_config()
     wd = Watchdog(cfg)
+    record_event("start")
 
     log.info("=" * 60)
     log.info("vphub-watchdog запущен. HWID: %s", cfg["hwid"])
