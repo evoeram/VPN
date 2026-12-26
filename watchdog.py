@@ -27,9 +27,11 @@ vphub-watchdog: локальный "клон" подписки с фиксиро
 """
 
 import base64
+import collections
 import hashlib
 import json
 import logging
+import re
 import secrets
 import sys
 import threading
@@ -46,6 +48,7 @@ RAW_PATH = ROOT / "last_raw.json"
 LOG_PATH = ROOT / "watchdog.log"
 HISTORY_PATH = ROOT / "history.json"
 DASHBOARD_PATH = ROOT / "dashboard.html"
+NAMES_PATH = ROOT / "names.json"
 MAX_HISTORY = 300
 
 DEFAULT_CONFIG = {
@@ -154,6 +157,87 @@ def extract_vless_uris(items):
             tag = o.get("tag") or "node"
             uris.append((tag, f"vless://{u.get('id')}@{s['address']}:{s['port']}?{query}#{tag}"))
     return uris
+
+
+def normalize_uris(uris, labels=None):
+    """Панель при каждом запросе случайно раздаёт теги-слоты (proxy, bs-type-1, ...)
+    по фиксированному пулу серверов и добавляет дубли. Поэтому сравнивать нужно
+    пул серверов, а не слоты: одна нода = один uuid@адрес:порт, без учёта тега,
+    sni и прочих параметров слота. Имя ноды берётся из labels (кэш «адрес -> имя»),
+    по умолчанию - сам адрес."""
+    by_key = {}
+    for tag, uri in uris:
+        base = uri.split("#", 1)[0]      # без тега
+        key = base.split("?", 1)[0]      # vless://uuid@адрес:порт
+        cur = by_key.get(key)
+        if cur is None or base < cur:    # детерминированный выбор параметров
+            by_key[key] = base
+    out = []
+    for key, base in by_key.items():
+        addr = key.split("@", 1)[1]
+        tag = (labels or {}).get(addr, addr)
+        out.append((addr, f"{base}#{tag}"))
+    out.sort()
+    return out
+
+
+# ----------------------------------------------------------------------------
+# Человеческие имена серверов (гео по IP, кэш в names.json)
+# ----------------------------------------------------------------------------
+def load_labels() -> dict:
+    if NAMES_PATH.exists():
+        try:
+            return json.loads(NAMES_PATH.read_text(encoding="utf-8"))
+        except Exception:
+            pass
+    return {}
+
+
+def save_labels(labels: dict) -> None:
+    NAMES_PATH.write_text(
+        json.dumps(labels, ensure_ascii=False, indent=2, sort_keys=True),
+        encoding="utf-8")
+
+
+def make_labels(addrs, cache: dict) -> dict:
+    """addrs: набор 'адрес:порт'. Возвращает кэш 'адрес:порт -> имя'.
+    Новым серверам даёт имя по гео (ip-api, один батч-запрос), кэшируется
+    навсегда - имя сервера не меняется от фетча к фетчу. Если гео недоступно,
+    имя = сам адрес (как раньше)."""
+    result = dict(cache)
+    unknown = sorted({a for a in addrs if a not in result})
+    if not unknown:
+        return result
+    ips = [a.rsplit(":", 1)[0] for a in unknown]
+    try:
+        req = urllib.request.Request(
+            "http://ip-api.com/batch?fields=status,countryCode,city",
+            data=json.dumps(ips).encode(), method="POST",
+            headers={"Content-Type": "application/json"})
+        with urllib.request.urlopen(req, timeout=15) as r:
+            info = json.loads(r.read().decode())
+    except Exception as e:
+        log.warning("Гео-имена недоступны (%s), новые ноды названы адресами", e)
+        for a in unknown:
+            result[a] = a
+        return result
+
+    # нумерация внутри одной локации: NL-Amsterdam-1, NL-Amsterdam-2, ...
+    seq = collections.Counter()
+    for name in result.values():
+        m = re.match(r"^(.*)-(\d+)$", name)
+        if m:
+            seq[m.group(1)] = max(seq[m.group(1)], int(m.group(2)))
+    for a, rec in zip(unknown, info):
+        if isinstance(rec, dict) and rec.get("status") == "success":
+            base = rec.get("countryCode") or "XX"
+            if rec.get("city"):
+                base = f"{base}-{rec['city']}"
+        else:
+            base = a.rsplit(":", 1)[0]
+        seq[base] += 1
+        result[a] = f"{base}-{seq[base]}"
+    return result
 
 
 # ----------------------------------------------------------------------------
@@ -368,6 +452,7 @@ class Watchdog:
         self.pubs = [RepoPublisher(p) for p in cfg["publish"] if p.get("owner")]
         self.pub = self.pubs[0] if self.pubs else None
         self.lock = threading.Lock()
+        self.labels = load_labels()
         self.state = {
             "uris": [],              # [(tag, uri)] последний ХОРОШИЙ список
             "hash": "",
@@ -483,10 +568,19 @@ class Watchdog:
             save_state(self.state)
             return
 
-        uris = extract_vless_uris(items)
-        stub_mode = len(uris) == 0
+        raw_uris = extract_vless_uris(items)
+        stub_mode = len(raw_uris) == 0
+        if raw_uris:
+            conn_keys = sorted({
+                u.split("#", 1)[0].split("?", 1)[0].split("@", 1)[1]
+                for _, u in raw_uris})          # 'адрес:порт'
+            old_labels = dict(self.labels)
+            self.labels = make_labels(conn_keys, self.labels)
+            if self.labels != old_labels:
+                save_labels(self.labels)
+        uris = normalize_uris(raw_uris, self.labels)
         h = hashlib.sha256(
-            "\n".join(u for _, u in sorted(uris)).encode()
+            "\n".join(u for _, u in uris).encode()
         ).hexdigest() if uris else ""
 
         changed = False

@@ -6,6 +6,7 @@ GITVERSE.txt
 # Локальное состояние и логи
 state.json
 watchdog.log
+names.json
 __pycache__/
 *.pyc
 
